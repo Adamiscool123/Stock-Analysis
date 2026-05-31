@@ -1,0 +1,200 @@
+OPTIONS.PY COMMAND CHEAT SHEET
+==============================
+
+Run all commands from this folder:
+
+  /home/adamidrissi/Trading Strategy
+
+Use this Python:
+
+  ./venv/bin/python
+
+
+1. Quick Recommendation
+-----------------------
+
+This is the main command.
+
+  ./venv/bin/python options.py PLTR
+
+What it does:
+- Runs the stock model from stock_analyzer.py
+- Checks long signal and short signal
+- Scans options
+- Checks IV
+- Picks a possible trade only if the setup makes sense
+- Prints premium, max loss, break-even, required move, theta, account risk
+
+Same command, but with custom account size and risk:
+
+  ./venv/bin/python options.py recommend AAPL --account-size 25000 --risk-pct 0.01
+
+Important:
+- --risk-pct 0.01 means 1% account risk
+- --risk-pct 0.02 means 2% account risk
+
+
+2. Options Chain Scanner
+------------------------
+
+Show contracts that pass the filters:
+
+  ./venv/bin/python options.py scan PLTR
+
+Show only 20 contracts:
+
+  ./venv/bin/python options.py scan PLTR --limit 20
+
+Scan only contracts from 30 to 60 DTE:
+
+  ./venv/bin/python options.py scan PLTR --min-dte 30 --max-dte 60
+
+Show rejected contracts too:
+
+  ./venv/bin/python options.py scan PLTR --include-rejected --limit 30
+
+Rejection reasons include:
+- Spread too wide
+- Low liquidity
+- Too close to expiration
+- Too slow for short-term trade
+- Outside requested DTE range
+
+
+3. IV Check
+-----------
+
+Check if options look cheap or expensive:
+
+  ./venv/bin/python options.py iv PLTR
+
+Use a DTE range:
+
+  ./venv/bin/python options.py iv PLTR --min-dte 30 --max-dte 60
+
+What it prints:
+- Current IV
+- IV rank proxy
+- IV percentile proxy
+- 30D realized volatility
+- IV minus realized volatility
+
+Note:
+This is a chain-based IV proxy, not true historical IV rank.
+
+
+4. Trade Journal: Add A Trade
+-----------------------------
+
+Add an open trade:
+
+  ./venv/bin/python options.py journal-add --ticker AAPL --direction bullish --strategy long_call --strike 310 --expiration 2026-07-17 --entry-price 11.70
+
+Add a closed trade with exit price:
+
+  ./venv/bin/python options.py journal-add --ticker AAPL --direction bullish --strategy long_call --strike 310 --expiration 2026-07-17 --entry-price 11.70 --exit-price 13.20 --contracts 1 --dte 47 --iv 0.2409 --delta 0.55 --theta -0.1308 --reason "trend continuation"
+
+Bearish example:
+
+  ./venv/bin/python options.py journal-add --ticker TSLA --direction bearish --strategy long_put --strike 300 --expiration 2026-07-17 --entry-price 12.50 --reason "breakdown setup"
+
+Spread example:
+
+  ./venv/bin/python options.py journal-add --ticker AAPL --direction bullish --strategy bull_call_spread --strike 310 --short-strike 325 --expiration 2026-07-17 --entry-price 4.20
+
+Journal saves to:
+
+  options_journal.csv
+
+
+5. Trade Journal: Exit A Trade
+------------------------------
+
+Close trade ID 1:
+
+  ./venv/bin/python options.py journal-exit 1 --exit-price 13.20
+
+Close trade ID 1 and tag mistake:
+
+  ./venv/bin/python options.py journal-exit 1 --exit-price 8.10 --mistake-tag "chased bad entry"
+
+
+6. Trade Journal Stats
+----------------------
+
+Show your performance stats:
+
+  ./venv/bin/python options.py journal-stats
+
+What it calculates:
+- Win rate
+- Average win
+- Average loss
+- Profit factor
+- Expectancy
+- Best setup
+- Worst setup
+- Best ticker
+- Worst ticker
+- Best DTE bucket
+- Worst DTE bucket
+- Best direction
+- Worst direction
+
+
+7. Help Commands
+----------------
+
+Show all top-level commands:
+
+  ./venv/bin/python options.py --help
+
+Show scan help:
+
+  ./venv/bin/python options.py scan --help
+
+Show recommendation help:
+
+  ./venv/bin/python options.py recommend --help
+
+Show journal add help:
+
+  ./venv/bin/python options.py journal-add --help
+
+
+Simple Workflow
+---------------
+
+1. Check stock + options setup:
+
+  ./venv/bin/python options.py PLTR
+
+2. If confused, scan the chain:
+
+  ./venv/bin/python options.py scan PLTR --min-dte 30 --max-dte 60 --limit 30
+
+3. Check IV:
+
+  ./venv/bin/python options.py iv PLTR
+
+4. If you enter a trade, journal it:
+
+  ./venv/bin/python options.py journal-add --ticker PLTR --direction bullish --strategy long_call --strike 160 --expiration 2026-07-17 --entry-price 8.50 --reason "example reason"
+
+5. After you exit, update the trade:
+
+  ./venv/bin/python options.py journal-exit 1 --exit-price 10.20
+
+6. Review performance:
+
+  ./venv/bin/python options.py journal-stats
+
+
+Brutally Honest Notes
+---------------------
+
+- This does not place trades.
+- yfinance data is not execution-grade.
+- IV rank is only a proxy because yfinance does not provide real historical IV rank.
+- The options module is a screener and risk calculator, not a guaranteed trading model.
+- A rejected trade is useful. It means the tool may have saved you from bad liquidity, bad risk, or a bad setup.

@@ -1,0 +1,76 @@
+market_cap = stock.info.get('marketCap')
+if market_cap is None:
+    print("Couldn't find")
+
+eps = stock.info['trailingEps']
+if eps is None:
+    print("Couldn't find")
+
+# Get total debt from the info dictionary
+total_debt = stock.info.get('totalDebt')
+if total_debt is None:
+    print("Couldn't find")
+
+net_revenue = financials['Total Revenue'].iloc[0]
+if net_revenue is None:
+    print("Couldn't find")
+
+net_income = financials['Net Income'].iloc[0]
+if net_income is None:
+    print("Couldn't find")
+
+last_price = stock.fast_info.last_price
+if last_price is None:
+    print("Couldn't find")
+
+growth_rate_raw = stock.info.get('earningsGrowth')
+if growth_rate_raw is None:
+    print("Couldn't find")
+
+p_to_e = last_price/eps
+if p_to_e is None:
+    print("Couldn't find")
+
+growth_rate_percent = growth_rate_raw * 100
+
+peg = p_to_e / growth_rate_percent
+
+print(ticker + ":")
+print(f"Market Cap: {market_cap:,}")
+print(f"Price To Earnings Ratio: {p_to_e:.2f}")
+print(f"Debt: {total_debt:,}")
+print(f"Current Price: {last_price:.2f}")
+print(f"Earning Per Share: {eps}")
+print(f"Net Revenue: {net_revenue:,}")
+print(f"Net Income: {net_income:,}")
+print(f"After all expenses: {net_income:,} {ticker} keeps {net_income/net_revenue*100:.2f}% of their net revenue: {net_revenue:,} about a {(net_revenue-net_income)/net_revenue*100:.2f}% decrease")
+print(f"It would take {ticker} about {total_debt/net_income:.2f} years to pay their debt off")
+print(f"{ticker} market cap is about {market_cap/net_income:.2f} times larger than it's net income {net_income:,}")
+print(f"{ticker} Debt is about {total_debt/market_cap*100:.2f}% of it's market cap")
+print(f"Price Earnings to Growth Ratio: {peg:2f}")
+print("")
+print("")
+points = 0
+
+if(15 < p_to_e  < 30):
+    print("P/E: Potentially Undervalued")
+    points += 0.70
+elif(30 < p_to_e < 50):
+    print("P/E: Highly Valued")
+    points += 0.50
+elif(50 < p_to_e < 100):
+    print("P/E: Extremely Valued")
+    points += 0.35
+elif(p_to_e > 100):
+    print("P/E: Ridiculously Valued")
+    points += 0.20
+
+if(peg == 1):
+    print("PEG: Fairly Valued")
+    points += 0.70
+elif(peg < 1):
+    print("PEG: Undervalued")
+    points += 0.90
+elif(peg > 1):
+    print("PEG: Overvalued")
+    points += 0.40
