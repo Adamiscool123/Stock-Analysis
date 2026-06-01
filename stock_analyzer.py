@@ -9,12 +9,35 @@ import yfinance as yf
 
 
 CATEGORY_WEIGHTS = {
-    "Valuation": 0.22,
+    "Valuation": 0.24,
     "Fundamental Trend": 0.25,
     "Forward Expectations": 0.15,
-    "Balance Sheet": 0.15,
-    "Trend Strength": 0.15,
+    "Balance Sheet": 0.19,
+    "Trend Strength": 0.21,
     "Entry Risk": 0.08,
+    "Market Regime": 0.06,
+    "Volatility Risk": 0.05,
+}
+
+SECTOR_ETFS = {
+    "Technology": "XLK",
+    "Communication Services": "XLC",
+    "Consumer Cyclical": "XLY",
+    "Consumer Defensive": "XLP",
+    "Financial Services": "XLF",
+    "Healthcare": "XLV",
+    "Industrials": "XLI",
+    "Energy": "XLE",
+    "Utilities": "XLU",
+    "Real Estate": "XLRE",
+    "Basic Materials": "XLB",
+}
+
+INDUSTRY_ETFS = {
+    "Semiconductors": "SMH",
+    "Software": "IGV",
+    "Internet Retail": "FDN",
+    "Auto Manufacturers": "CARZ",
 }
 
 
@@ -107,6 +130,15 @@ def format_percent(value):
     if value is None:
         return "N/A"
     return f"{value * 100:.2f}%"
+
+
+def format_date(value):
+    if value is None:
+        return "N/A"
+    try:
+        return pd.Timestamp(value).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return "N/A"
 
 
 def print_section(title):
@@ -507,6 +539,244 @@ def get_return(close):
     return last / first - 1
 
 
+def get_tail_return(close, days):
+    if close is None or len(close) < days + 1:
+        return None
+    first = to_float(close.iloc[-days - 1])
+    last = to_float(close.iloc[-1])
+    if first is None or last is None or first <= 0:
+        return None
+    return last / first - 1
+
+
+def choose_sector_etf(info):
+    industry = str(info.get("industry") or "")
+    sector = str(info.get("sector") or "")
+
+    for keyword, etf in INDUSTRY_ETFS.items():
+        if keyword.lower() in industry.lower():
+            return etf, f"industry match: {industry}"
+
+    etf = SECTOR_ETFS.get(sector)
+    if etf:
+        return etf, f"sector match: {sector}"
+
+    return "SPY", "fallback: SPY"
+
+
+def compute_market_regime(spy_close, qqq_close):
+    def trend_state(close):
+        if close is None or len(close) < 200:
+            return None, None, None
+        price = to_float(close.iloc[-1])
+        sma_50 = to_float(close.tail(50).mean())
+        sma_200 = to_float(close.tail(200).mean())
+        if price is None or sma_50 is None or sma_200 is None:
+            return None, None, None
+        if price > sma_50 > sma_200:
+            return 0.90, price, sma_200
+        if price > sma_200:
+            return 0.65, price, sma_200
+        if price < sma_50 < sma_200:
+            return 0.15, price, sma_200
+        if price < sma_200:
+            return 0.30, price, sma_200
+        return 0.50, price, sma_200
+
+    spy_score, spy_price, spy_sma_200 = trend_state(spy_close)
+    qqq_score, qqq_price, qqq_sma_200 = trend_state(qqq_close)
+    scores = [score for score in [spy_score, qqq_score] if score is not None]
+    if not scores:
+        return None, "Market regime unavailable", None, None, None, None
+
+    score = sum(scores) / len(scores)
+    if score >= 0.75:
+        detail = "Risk-on: SPY/QQQ trend is supportive"
+    elif score >= 0.50:
+        detail = "Mixed market: trend support is uneven"
+    elif score >= 0.35:
+        detail = "Risk-off warning: market trend is weak"
+    else:
+        detail = "Risk-off: market trend is bearish"
+
+    return score, detail, spy_price, spy_sma_200, qqq_price, qqq_sma_200
+
+
+def score_market_regime(score):
+    score = to_float(score)
+    if score is None:
+        return None, "Market regime unavailable"
+    if score >= 0.75:
+        return 0.85, "Risk-on market"
+    if score >= 0.50:
+        return 0.60, "Mixed market"
+    if score >= 0.35:
+        return 0.35, "Weak market regime"
+    return 0.15, "Risk-off market"
+
+
+def score_trend_quality(close, price):
+    if close is None or len(close) < 220 or price is None:
+        return None, "Trend quality unavailable"
+
+    sma_50_now = to_float(close.tail(50).mean())
+    sma_50_prev = to_float(close.iloc[-70:-20].mean())
+    sma_200_now = to_float(close.tail(200).mean())
+    sma_200_prev = to_float(close.iloc[-220:-20].mean())
+    recent_high = to_float(close.tail(20).max())
+    prior_high = to_float(close.iloc[-40:-20].max())
+    recent_low = to_float(close.tail(20).min())
+    prior_low = to_float(close.iloc[-40:-20].min())
+
+    if None in {sma_50_now, sma_50_prev, sma_200_now, sma_200_prev, recent_high, prior_high, recent_low, prior_low}:
+        return None, "Trend quality unavailable"
+
+    points = 0
+    details = []
+
+    if sma_50_now > sma_50_prev:
+        points += 0.25
+        details.append("50 SMA rising")
+    else:
+        details.append("50 SMA falling")
+
+    if sma_200_now > sma_200_prev:
+        points += 0.25
+        details.append("200 SMA rising")
+    else:
+        details.append("200 SMA falling")
+
+    if recent_high > prior_high:
+        points += 0.25
+        details.append("higher highs")
+    else:
+        details.append("no higher highs")
+
+    if recent_low > prior_low:
+        points += 0.25
+        details.append("higher lows")
+    else:
+        details.append("lower lows risk")
+
+    return points, "; ".join(details)
+
+
+def compute_atr(history, period=14):
+    if not isinstance(history, pd.DataFrame) or len(history) < period + 1:
+        return None
+    required = {"High", "Low", "Close"}
+    if not required.issubset(history.columns):
+        return None
+
+    high = pd.to_numeric(history["High"], errors="coerce")
+    low = pd.to_numeric(history["Low"], errors="coerce")
+    close = pd.to_numeric(history["Close"], errors="coerce")
+    previous_close = close.shift(1)
+    true_range = pd.concat(
+        [
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    return to_float(true_range.dropna().tail(period).mean())
+
+
+def realized_volatility(close, days=20):
+    if close is None or len(close) < days + 1:
+        return None
+    returns = close.pct_change().dropna().tail(days)
+    if returns.empty:
+        return None
+    return to_float(returns.std() * math.sqrt(252))
+
+
+def score_volatility_risk(atr_pct, realized_vol):
+    atr_pct = to_float(atr_pct)
+    realized_vol = to_float(realized_vol)
+    if atr_pct is None and realized_vol is None:
+        return None, "Volatility risk unavailable"
+
+    risk_values = []
+    if atr_pct is not None:
+        risk_values.append(atr_pct)
+    if realized_vol is not None:
+        risk_values.append(realized_vol / 16)
+
+    risk = max(risk_values)
+    if risk <= 0.015:
+        return 0.85, "Low volatility risk"
+    if risk <= 0.03:
+        return 0.70, "Normal volatility risk"
+    if risk <= 0.05:
+        return 0.45, "High volatility risk"
+    return 0.20, "Very high volatility risk"
+
+
+def score_price_to_sales(price_to_sales, revenue_growth):
+    price_to_sales = to_float(price_to_sales)
+    revenue_growth = to_float(revenue_growth)
+    if price_to_sales is None or price_to_sales <= 0:
+        return None, "Price/Sales unavailable"
+
+    growth_bonus = 0.10 if revenue_growth is not None and revenue_growth >= 0.25 else 0
+    if price_to_sales < 2:
+        return min(0.90 + growth_bonus, 0.95), "Low Price/Sales"
+    if price_to_sales < 5:
+        return min(0.70 + growth_bonus, 0.85), "Reasonable Price/Sales"
+    if price_to_sales < 10:
+        return min(0.50 + growth_bonus, 0.65), "Elevated Price/Sales"
+    if price_to_sales < 20:
+        return min(0.30 + growth_bonus, 0.45), "Expensive Price/Sales"
+    return min(0.12 + growth_bonus, 0.25), "Very expensive Price/Sales"
+
+
+def score_cash_runway(cash, free_cash_flow, net_income):
+    cash = to_float(cash)
+    free_cash_flow = to_float(free_cash_flow)
+    net_income = to_float(net_income)
+
+    if free_cash_flow is not None and free_cash_flow > 0:
+        return 0.85, None, "Positive free cash flow"
+    if net_income is not None and net_income > 0:
+        return 0.75, None, "Profitable company"
+    if cash is None or free_cash_flow is None or free_cash_flow >= 0:
+        return None, None, "Cash runway unavailable"
+
+    runway_years = cash / abs(free_cash_flow)
+    if runway_years >= 4:
+        return 0.80, runway_years, "Strong cash runway"
+    if runway_years >= 2:
+        return 0.60, runway_years, "Acceptable cash runway"
+    if runway_years >= 1:
+        return 0.35, runway_years, "Weak cash runway"
+    return 0.15, runway_years, "Severe cash runway risk"
+
+
+def next_earnings_date(stock):
+    earnings_dates = quiet_call(lambda: stock.earnings_dates, pd.DataFrame())
+    if not isinstance(earnings_dates, pd.DataFrame) or earnings_dates.empty:
+        return None, None
+
+    now = pd.Timestamp.now(tz=None)
+    future_dates = []
+    for date_value in pd.to_datetime(earnings_dates.index, errors="coerce"):
+        if pd.isna(date_value):
+            continue
+        date_value = pd.Timestamp(date_value)
+        if date_value.tzinfo is not None:
+            date_value = date_value.tz_localize(None)
+        if date_value >= now:
+            future_dates.append(date_value)
+
+    if not future_dates:
+        return None, None
+
+    next_date = min(future_dates)
+    return next_date, (next_date.date() - now.date()).days
+
+
 def score_sma_trend(price, sma_50, sma_200):
     if price is None or sma_50 is None or sma_200 is None:
         return None, "SMA trend unavailable"
@@ -582,19 +852,19 @@ def score_52_week_position(position):
     return 0.20, "Near 52-week low"
 
 
-def score_relative_strength(relative_strength):
+def score_relative_strength(relative_strength, benchmark="SPY"):
     relative_strength = to_float(relative_strength)
     if relative_strength is None:
         return None, "Relative strength unavailable"
     if relative_strength >= 0.20:
-        return 0.90, "Strongly beating SPY"
+        return 0.90, f"Strongly beating {benchmark}"
     if relative_strength >= 0.05:
-        return 0.75, "Beating SPY"
+        return 0.75, f"Beating {benchmark}"
     if relative_strength >= 0:
-        return 0.60, "Slightly beating SPY"
+        return 0.60, f"Slightly beating {benchmark}"
     if relative_strength >= -0.10:
-        return 0.35, "Lagging SPY"
-    return 0.15, "Badly lagging SPY"
+        return 0.35, f"Lagging {benchmark}"
+    return 0.15, f"Badly lagging {benchmark}"
 
 
 def weighted_average(metrics, categories=None):
@@ -731,21 +1001,21 @@ def score_short_entry(price_vs_200_sma, rsi):
     return score, detail
 
 
-def score_short_relative_strength(relative_strength):
+def score_short_relative_strength(relative_strength, benchmark="SPY"):
     relative_strength = to_float(relative_strength)
 
     if relative_strength is None:
         return None, "Relative weakness unavailable"
 
     if relative_strength <= -0.20:
-        return 0.90, "Badly lagging SPY"
+        return 0.90, f"Badly lagging {benchmark}"
     if relative_strength <= -0.05:
-        return 0.75, "Lagging SPY"
+        return 0.75, f"Lagging {benchmark}"
     if relative_strength < 0:
-        return 0.60, "Slightly lagging SPY"
+        return 0.60, f"Slightly lagging {benchmark}"
     if relative_strength < 0.10:
-        return 0.35, "Slightly beating SPY"
-    return 0.15, "Strongly beating SPY"
+        return 0.35, f"Slightly beating {benchmark}"
+    return 0.15, f"Strongly beating {benchmark}"
 
 
 def build_short_setup(analysis):
@@ -755,10 +1025,29 @@ def build_short_setup(analysis):
     company_quality = analysis["company_quality"]
     forward_score = category_scores.get("Forward Expectations")
     trend_strength = analysis["trend_strength"]
+    market_regime = analysis.get("market_regime")
+    trend_quality = analysis.get("trend_quality_score")
 
     short_valuation_score = inverse_score(valuation_score)
     short_company_score = inverse_score(company_quality)
     short_forward_score = inverse_score(forward_score)
+    short_trend_quality_score = inverse_score(trend_quality)
+
+    if market_regime is None:
+        short_market_score = None
+        short_market_detail = "Market regime unavailable"
+    elif market_regime >= 0.75:
+        short_market_score = 0.20
+        short_market_detail = "Risk-on market fights most shorts"
+    elif market_regime >= 0.50:
+        short_market_score = 0.45
+        short_market_detail = "Mixed market"
+    elif market_regime >= 0.35:
+        short_market_score = 0.65
+        short_market_detail = "Weak market helps short setups"
+    else:
+        short_market_score = 0.85
+        short_market_detail = "Risk-off market helps short setups"
 
     short_trend_score, short_trend_detail, short_blocked = score_short_trend(
         analysis["price"],
@@ -773,7 +1062,12 @@ def build_short_setup(analysis):
     )
 
     short_relative_score, short_relative_detail = score_short_relative_strength(
-        analysis["relative_strength"]
+        analysis["relative_strength"],
+        "SPY",
+    )
+    short_sector_score, short_sector_detail = score_short_relative_strength(
+        analysis.get("sector_relative_strength"),
+        analysis.get("sector_etf", "sector"),
     )
 
     components = [
@@ -796,10 +1090,22 @@ def build_short_setup(analysis):
             "detail": "Weak forward expectations help a short setup",
         },
         {
+            "name": "Market Regime",
+            "score": short_market_score,
+            "weight": 0.10,
+            "detail": short_market_detail,
+        },
+        {
             "name": "Trend Breakdown",
             "score": short_trend_score,
-            "weight": 0.30,
+            "weight": 0.25,
             "detail": short_trend_detail,
+        },
+        {
+            "name": "Trend Quality Breakdown",
+            "score": short_trend_quality_score,
+            "weight": 0.10,
+            "detail": "Weak trend quality helps a short setup",
         },
         {
             "name": "Short Entry Timing",
@@ -812,6 +1118,12 @@ def build_short_setup(analysis):
             "score": short_relative_score,
             "weight": 0.10,
             "detail": short_relative_detail,
+        },
+        {
+            "name": f"Relative Weakness vs {analysis.get('sector_etf', 'sector')}",
+            "score": short_sector_score,
+            "weight": 0.10,
+            "detail": short_sector_detail,
         },
     ]
 
@@ -835,12 +1147,20 @@ def build_short_setup(analysis):
     short_conviction = short_signal_strength * short_data_coverage
 
     warnings = []
+    trend_broken = short_trend_score is not None and short_trend_score >= 0.70
+    weak_relative_strength = short_relative_score is not None and short_relative_score >= 0.60
+    weak_sector_strength = short_sector_score is not None and short_sector_score >= 0.55
+    risk_on_market = market_regime is not None and market_regime >= 0.70
+    earnings_event_risk = analysis.get("days_until_earnings") is not None and 0 <= analysis["days_until_earnings"] <= 10
 
     if short_data_coverage < 0.60:
         signal = "NO SHORT - LOW DATA QUALITY"
     elif short_blocked:
         signal = "NO SHORT - UPTREND NOT BROKEN"
         warnings.append("Short blocked because trend is still too strong.")
+    elif earnings_event_risk:
+        signal = "SHORT WATCH - EARNINGS EVENT RISK"
+        warnings.append("Shorting right before earnings can create gap/squeeze risk.")
     elif (
         valuation_score is not None
         and valuation_score < 0.30
@@ -849,12 +1169,26 @@ def build_short_setup(analysis):
     ):
         signal = "SHORT WATCH - OVERVALUED BUT MOMENTUM STRONG"
         warnings.append("Valuation is weak, but momentum is too strong for a clean short.")
-    elif short_score is not None and short_score >= 0.72 and short_conviction >= 0.30:
+    elif (
+        short_score is not None
+        and short_score >= 0.72
+        and short_conviction >= 0.30
+        and trend_broken
+        and weak_relative_strength
+        and (
+            weak_sector_strength
+            or (short_company_score is not None and short_company_score >= 0.60)
+        )
+        and not risk_on_market
+    ):
         signal = "SHORT SETUP"
-    elif short_score is not None and short_score >= 0.58:
+    elif short_score is not None and short_score >= 0.58 and (trend_broken or weak_relative_strength):
         signal = "SHORT WATCH - WAIT FOR CONFIRMATION"
     else:
         signal = "NO SHORT"
+
+    if risk_on_market and short_score is not None and short_score >= 0.58:
+        warnings.append("Risk-on market: short setup needs a cleaner breakdown than usual.")
 
     reasons = sorted(
         [component for component in components if component["score"] is not None],
@@ -911,9 +1245,21 @@ def build_analysis(ticker, owns_position=False):
         lambda: yf.Ticker("SPY").history(period="1y", auto_adjust=False),
         pd.DataFrame(),
     )
+    qqq_history = quiet_call(
+        lambda: yf.Ticker("QQQ").history(period="1y", auto_adjust=False),
+        pd.DataFrame(),
+    )
+    sector_etf, sector_etf_reason = choose_sector_etf(info)
+    sector_history = quiet_call(
+        lambda: yf.Ticker(sector_etf).history(period="1y", auto_adjust=False),
+        pd.DataFrame(),
+    )
+    earnings_date, days_until_earnings = next_earnings_date(stock)
 
     close = get_close_series(history)
     spy_close = get_close_series(spy_history)
+    qqq_close = get_close_series(qqq_history)
+    sector_close = get_close_series(sector_history)
 
     price = get_fast_number(fast_info, "last_price", "regular_market_price")
     if price is None:
@@ -961,6 +1307,7 @@ def build_analysis(ticker, owns_position=False):
 
     pe = safe_div(price, eps) if eps is not None and eps > 0 else None
     earnings_yield = safe_div(eps, price)
+    price_to_sales = safe_div(market_cap, total_revenue)
 
     eps_growth_estimate = estimate_growth(earnings_estimate)
     info_growth = get_info_number(info, "earningsGrowth")
@@ -988,6 +1335,11 @@ def build_analysis(ticker, owns_position=False):
     free_cash_flow = latest_value(free_cash_flow_series)
     free_cash_flow_margin = safe_div(free_cash_flow, total_revenue)
     free_cash_flow_margin_score = score_margin(free_cash_flow_margin)
+    cash_runway_score, cash_runway_years, cash_runway_detail = score_cash_runway(
+        cash,
+        free_cash_flow,
+        net_income,
+    )
 
     revenue_growth_estimate = estimate_growth(revenue_estimate)
     revenue_next_estimate = estimate_number(revenue_estimate, "+1y", "avg")
@@ -1013,6 +1365,12 @@ def build_analysis(ticker, owns_position=False):
     price_vs_200_sma = None
     if price is not None and sma_200 is not None and sma_200 > 0:
         price_vs_200_sma = price / sma_200 - 1
+    trend_quality_score, trend_quality_detail = score_trend_quality(close, price)
+    atr = compute_atr(history)
+    atr_pct = safe_div(atr, price)
+    realized_vol = realized_volatility(close)
+    volatility_score, volatility_detail = score_volatility_risk(atr_pct, realized_vol)
+    stop_distance = atr * 2 if atr is not None else None
 
     position_52_week = None
     if (
@@ -1024,14 +1382,41 @@ def build_analysis(ticker, owns_position=False):
         position_52_week = (price - week_52_low) / (week_52_high - week_52_low)
 
     relative_strength = None
+    relative_strength_63 = None
     stock_return = None
+    stock_return_63 = None
     spy_return = None
+    spy_return_63 = None
+    sector_return = None
+    sector_return_63 = None
+    sector_relative_strength = None
     aligned_stock, aligned_spy = close.align(spy_close, join="inner")
     if len(aligned_stock) >= 2 and len(aligned_spy) >= 2:
         stock_return = get_return(aligned_stock)
         spy_return = get_return(aligned_spy)
         if stock_return is not None and spy_return is not None:
             relative_strength = stock_return - spy_return
+        stock_return_63 = get_tail_return(aligned_stock, 63)
+        spy_return_63 = get_tail_return(aligned_spy, 63)
+        if stock_return_63 is not None and spy_return_63 is not None:
+            relative_strength_63 = stock_return_63 - spy_return_63
+
+    aligned_stock_sector, aligned_sector = close.align(sector_close, join="inner")
+    if len(aligned_stock_sector) >= 2 and len(aligned_sector) >= 2:
+        sector_return = get_return(aligned_sector)
+        sector_return_63 = get_tail_return(aligned_sector, 63)
+        sector_stock_return_63 = get_tail_return(aligned_stock_sector, 63)
+        if sector_stock_return_63 is not None and sector_return_63 is not None:
+            sector_relative_strength = sector_stock_return_63 - sector_return_63
+
+    (
+        market_regime_raw_score,
+        market_regime_detail,
+        spy_price,
+        spy_sma_200,
+        qqq_price,
+        qqq_sma_200,
+    ) = compute_market_regime(spy_close, qqq_close)
 
     metrics = []
 
@@ -1052,7 +1437,20 @@ def build_analysis(ticker, owns_position=False):
     )
 
     target_score, target_detail = score_target_upside(target_upside)
-    add_metric(metrics, "Valuation", "Analyst Target Upside", target_score, 0.03, target_detail)
+    add_metric(metrics, "Valuation", "Analyst Target Upside", target_score, 0.02, target_detail)
+
+    price_to_sales_score, price_to_sales_detail = score_price_to_sales(
+        price_to_sales,
+        revenue_growth_estimate,
+    )
+    add_metric(
+        metrics,
+        "Valuation",
+        "Price/Sales",
+        price_to_sales_score,
+        0.04,
+        price_to_sales_detail,
+    )
 
     add_metric(
         metrics,
@@ -1145,6 +1543,14 @@ def build_analysis(ticker, owns_position=False):
         0.04,
         cash_debt_detail,
     )
+    add_metric(
+        metrics,
+        "Balance Sheet",
+        "Cash Runway",
+        cash_runway_score,
+        0.04,
+        cash_runway_detail,
+    )
 
     sma_trend_score, sma_trend_detail = score_sma_trend(price, sma_50, sma_200)
     add_metric(
@@ -1152,8 +1558,16 @@ def build_analysis(ticker, owns_position=False):
         "Trend Strength",
         "SMA Trend",
         sma_trend_score,
-        0.06,
+        0.05,
         sma_trend_detail,
+    )
+    add_metric(
+        metrics,
+        "Trend Strength",
+        "Trend Quality",
+        trend_quality_score,
+        0.04,
+        trend_quality_detail,
     )
 
     week_position_score, week_position_detail = score_52_week_position(position_52_week)
@@ -1166,14 +1580,29 @@ def build_analysis(ticker, owns_position=False):
         week_position_detail,
     )
 
-    relative_strength_score, relative_strength_detail = score_relative_strength(relative_strength)
+    relative_strength_score, relative_strength_detail = score_relative_strength(
+        relative_strength,
+        "SPY",
+    )
     add_metric(
         metrics,
         "Trend Strength",
         "Relative Strength vs SPY",
         relative_strength_score,
-        0.06,
+        0.04,
         relative_strength_detail,
+    )
+    sector_relative_score, sector_relative_detail = score_relative_strength(
+        sector_relative_strength,
+        sector_etf,
+    )
+    add_metric(
+        metrics,
+        "Trend Strength",
+        f"Relative Strength vs {sector_etf}",
+        sector_relative_score,
+        0.05,
+        sector_relative_detail,
     )
 
     entry_score, entry_detail = score_entry_risk(price_vs_200_sma, rsi)
@@ -1188,6 +1617,25 @@ def build_analysis(ticker, owns_position=False):
 
     rsi_score, rsi_detail = score_rsi(rsi)
     add_metric(metrics, "Entry Risk", "RSI", rsi_score, 0.03, rsi_detail)
+
+    market_regime_score, market_regime_score_detail = score_market_regime(market_regime_raw_score)
+    add_metric(
+        metrics,
+        "Market Regime",
+        "SPY/QQQ Regime",
+        market_regime_score,
+        0.06,
+        market_regime_score_detail,
+    )
+
+    add_metric(
+        metrics,
+        "Volatility Risk",
+        "ATR / Realized Volatility",
+        volatility_score,
+        0.05,
+        volatility_detail,
+    )
 
     score, available_weight = weighted_average(metrics)
     total_possible_weight = sum(metric.weight for metric in metrics)
@@ -1207,6 +1655,8 @@ def build_analysis(ticker, owns_position=False):
     valuation_score = category_scores.get("Valuation")
     trend_strength = category_scores.get("Trend Strength")
     entry_quality = category_scores.get("Entry Risk")
+    market_regime = category_scores.get("Market Regime")
+    volatility_risk = category_scores.get("Volatility Risk")
     invalidation_price, invalidation_basis = bullish_invalidation(price, sma_50, sma_200)
     short_invalidation_price, short_invalidation_basis = bearish_invalidation(price, sma_50, sma_200)
 
@@ -1215,6 +1665,9 @@ def build_analysis(ticker, owns_position=False):
     block_buy = False
     valuation_conflict = False
     valuation_buy_block = False
+    market_risk_off = market_regime is not None and market_regime < 0.35
+    earnings_event_risk = days_until_earnings is not None and 0 <= days_until_earnings <= 10
+    high_volatility_risk = volatility_risk is not None and volatility_risk < 0.40
 
     if (
         price is not None
@@ -1257,8 +1710,21 @@ def build_analysis(ticker, owns_position=False):
         valuation_buy_block = True
         warnings.append("Valuation block: too expensive for a clean new-buy signal.")
 
+    if market_risk_off:
+        warnings.append("Market regime risk: SPY/QQQ trend is weak, so long signals need extra caution.")
+
+    if earnings_event_risk:
+        warnings.append(f"Earnings/event risk: next earnings appears to be in {days_until_earnings} day(s).")
+
+    if high_volatility_risk:
+        warnings.append("Volatility risk: ATR/realized volatility is high, position size should be smaller.")
+
     if data_coverage < 0.60:
         signal = "NO TRADE - LOW DATA QUALITY"
+    elif market_risk_off and score is not None and score < 0.75:
+        signal = "NO TRADE - MARKET REGIME WEAK"
+    elif earnings_event_risk and score is not None and score < 0.75:
+        signal = "WATCH - EARNINGS EVENT RISK"
     elif valuation_conflict:
         signal = "WATCH - STRONG MOMENTUM BUT EXPENSIVE"
     elif valuation_buy_block:
@@ -1286,6 +1752,8 @@ def build_analysis(ticker, owns_position=False):
     if owns_position:
         if data_coverage < 0.60:
             position_action = "REVIEW POSITION - LOW DATA QUALITY"
+        elif earnings_event_risk:
+            position_action = "HOLD / REDUCE EVENT RISK"
         elif valuation_score is not None and valuation_score < 0.30 and rsi is not None and rsi > 70:
             position_action = "CONSIDER TRIMMING - expensive and short-term hot"
         elif valuation_conflict:
@@ -1299,6 +1767,10 @@ def build_analysis(ticker, owns_position=False):
     else:
         if data_coverage < 0.60:
             position_action = "NO TRADE - LOW DATA QUALITY"
+        elif market_risk_off and score is not None and score < 0.75:
+            position_action = "WAIT - market regime is weak"
+        elif earnings_event_risk:
+            position_action = "WAIT - earnings/event risk is close"
         elif valuation_conflict:
             position_action = "WAIT - strong stock but bad entry price"
         elif valuation_buy_block:
@@ -1344,6 +1816,7 @@ def build_analysis(ticker, owns_position=False):
         "peg": peg,
         "peg_growth_rate": peg_growth_rate,
         "earnings_yield": earnings_yield,
+        "price_to_sales": price_to_sales,
         "target_mean": target_mean,
         "target_upside": target_upside,
         "revenue_trend_detail": revenue_trend_detail,
@@ -1351,6 +1824,8 @@ def build_analysis(ticker, owns_position=False):
         "net_income_trend_detail": net_income_trend_detail,
         "debt_trend_change": debt_trend_change,
         "debt_payoff_years": debt_payoff_years,
+        "cash_runway_years": cash_runway_years,
+        "cash_runway_detail": cash_runway_detail,
         "revenue_next_estimate": revenue_next_estimate,
         "revenue_growth_estimate": revenue_growth_estimate,
         "eps_next_estimate": eps_next_estimate,
@@ -1362,8 +1837,33 @@ def build_analysis(ticker, owns_position=False):
         "week_52_low": week_52_low,
         "price_vs_200_sma": price_vs_200_sma,
         "stock_return": stock_return,
+        "stock_return_63": stock_return_63,
         "spy_return": spy_return,
+        "spy_return_63": spy_return_63,
         "relative_strength": relative_strength,
+        "relative_strength_63": relative_strength_63,
+        "sector_etf": sector_etf,
+        "sector_etf_reason": sector_etf_reason,
+        "sector_return": sector_return,
+        "sector_return_63": sector_return_63,
+        "sector_relative_strength": sector_relative_strength,
+        "market_regime": market_regime,
+        "market_regime_raw_score": market_regime_raw_score,
+        "market_regime_detail": market_regime_detail,
+        "spy_price": spy_price,
+        "spy_sma_200": spy_sma_200,
+        "qqq_price": qqq_price,
+        "qqq_sma_200": qqq_sma_200,
+        "trend_quality_score": trend_quality_score,
+        "trend_quality_detail": trend_quality_detail,
+        "atr": atr,
+        "atr_pct": atr_pct,
+        "realized_vol": realized_vol,
+        "volatility_risk": volatility_risk,
+        "volatility_detail": volatility_detail,
+        "stop_distance": stop_distance,
+        "earnings_date": earnings_date,
+        "days_until_earnings": days_until_earnings,
         "metrics": metrics,
         "score": score,
         "data_coverage": data_coverage,
@@ -1422,6 +1922,13 @@ def print_analysis(analysis):
     print(f"Net Margin: {format_percent(analysis['net_margin'])}")
     print(f"Free Cash Flow Margin: {format_percent(analysis['free_cash_flow_margin'])}")
     print(f"Debt Payoff Years: {format_ratio(analysis['debt_payoff_years'])}")
+    if analysis["cash_runway_years"] is None:
+        print(f"Cash Runway: {analysis['cash_runway_detail']}")
+    else:
+        print(
+            f"Cash Runway: {format_ratio(analysis['cash_runway_years'])} years "
+            f"({analysis['cash_runway_detail']})"
+        )
     print(
         f"Debt / Market Cap: "
         f"{format_percent(safe_div(analysis['total_debt'], analysis['market_cap']))}"
@@ -1432,6 +1939,7 @@ def print_analysis(analysis):
     print(f"PEG: {format_ratio(analysis['peg'])}")
     print(f"PEG Growth Input: {format_percent(analysis['peg_growth_rate'])}")
     print(f"Earnings Yield: {format_percent(analysis['earnings_yield'])}")
+    print(f"Price/Sales: {format_ratio(analysis['price_to_sales'])}")
     print(f"Analyst Mean Target: {format_money(analysis['target_mean'])}")
     print(f"Analyst Target Upside: {format_percent(analysis['target_upside'])}")
 
@@ -1447,6 +1955,26 @@ def print_analysis(analysis):
     print(f"Expected EPS Next Year: {format_number(analysis['eps_next_estimate'])}")
     print(f"Expected EPS Growth: {format_percent(analysis['eps_growth_estimate'])}")
 
+    print_section("Market / Sector Context")
+    print(
+        f"Market Regime: {analysis['market_regime_detail']} "
+        f"({format_ratio(analysis['market_regime'])} / 1.00)"
+    )
+    print(f"SPY Price vs 200 SMA: {format_money(analysis['spy_price'])} / {format_money(analysis['spy_sma_200'])}")
+    print(f"QQQ Price vs 200 SMA: {format_money(analysis['qqq_price'])} / {format_money(analysis['qqq_sma_200'])}")
+    print(f"Sector ETF: {analysis['sector_etf']} ({analysis['sector_etf_reason']})")
+    print(f"Stock 63D Return: {format_percent(analysis['stock_return_63'])}")
+    print(f"SPY 63D Return: {format_percent(analysis['spy_return_63'])}")
+    print(f"{analysis['sector_etf']} 63D Return: {format_percent(analysis['sector_return_63'])}")
+    print(f"Relative Strength vs SPY 63D: {format_percent(analysis['relative_strength_63'])}")
+    print(
+        f"Relative Strength vs {analysis['sector_etf']} 63D: "
+        f"{format_percent(analysis['sector_relative_strength'])}"
+    )
+    print(f"Next Earnings Date: {format_date(analysis['earnings_date'])}")
+    days_until = analysis["days_until_earnings"]
+    print(f"Days Until Earnings: {days_until if days_until is not None else 'N/A'}")
+
     print_section("Technical Trend")
     print(f"SMA 50: {format_money(analysis['sma_50'])}")
     print(f"SMA 200: {format_money(analysis['sma_200'])}")
@@ -1457,10 +1985,22 @@ def print_analysis(analysis):
     print(f"Stock 1Y Return: {format_percent(analysis['stock_return'])}")
     print(f"SPY 1Y Return: {format_percent(analysis['spy_return'])}")
     print(f"Relative Strength vs SPY: {format_percent(analysis['relative_strength'])}")
+    print(f"Trend Quality: {analysis['trend_quality_detail']}")
+    print(f"ATR 14: {format_money(analysis['atr'])}")
+    print(f"ATR as % of Price: {format_percent(analysis['atr_pct'])}")
+    print(f"Realized Volatility 20D: {format_percent(analysis['realized_vol'])}")
+    print(f"Volatility Risk: {analysis['volatility_detail']}")
 
     print_section("Entry / Trade Plan")
     entry_risk = entry_risk_label(analysis["entry_quality"])
     print(f"Entry Risk: {entry_risk}")
+    if analysis["stop_distance"] is not None:
+        print(
+            f"2x ATR Risk Distance: {format_money(analysis['stop_distance'])} "
+            f"({format_percent(safe_div(analysis['stop_distance'], analysis['price']))})"
+        )
+    else:
+        print("2x ATR Risk Distance: N/A")
     if analysis["invalidation_price"] is not None:
         print(
             f"Bullish Thesis Invalid Below: "
@@ -1501,6 +2041,8 @@ def print_analysis(analysis):
     print(f"Valuation: {format_ratio(category_scores.get('Valuation'))} / 1.00")
     print(f"Trend Strength: {format_ratio(analysis['trend_strength'])} / 1.00")
     print(f"Entry Quality: {format_ratio(analysis['entry_quality'])} / 1.00")
+    print(f"Market Regime: {format_ratio(category_scores.get('Market Regime'))} / 1.00")
+    print(f"Volatility Risk: {format_ratio(category_scores.get('Volatility Risk'))} / 1.00")
     print(f"Trade Quality: {format_ratio(analysis['trade_quality'])} / 1.00")
     print(f"Overall Score: {format_ratio(analysis['score'])} / 1.00")
     print(f"Data Coverage: {format_percent(analysis['data_coverage'])}")
